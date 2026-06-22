@@ -1,0 +1,2 @@
+#!/bin/bash
+ssh-keygen -f win-dock_ed25519

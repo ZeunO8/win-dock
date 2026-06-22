@@ -14,6 +14,12 @@
 #   sessions"). If the session isn't actually elevated, -a fails loudly with
 #   instructions instead of silently running unprivileged.
 #
+#   Add --dev (e.g. `win -i --dev`, `win --dev 'cmake --build build'`) to enter
+#   the "Developer PowerShell for VS 2026" environment first — i.e. run
+#   Enter-VsDevShell so the MSVC compilers, Windows SDK, and LIB/INCLUDE paths
+#   are on PATH (arch=arm64). Requires Visual Studio 2026 / Build Tools with the
+#   "Desktop development with C++" workload. Fails loudly if VS isn't found.
+#
 # Quoting is bulletproof: the command is sent via PowerShell -EncodedCommand
 # (base64 of UTF-16LE), so you don't have to escape quotes for Windows.
 set -euo pipefail
@@ -25,13 +31,15 @@ source "$DIR/win-dock.conf"
 SSH=(ssh -i "$DIR/$SSH_KEY" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 TARGET="$WIN_USER@$WIN_HOST"
 
-# Pull the -a/--admin flag out of the args (it may appear before or after a
-# mode flag, e.g. `win -i -a`). Everything else is left in place.
+# Pull the -a/--admin and --dev flags out of the args (they may appear before or
+# after a mode flag, e.g. `win -i -a --dev`). Everything else is left in place.
 ADMIN=0
+DEV=0
 rest=()
 for a in "$@"; do
   case "$a" in
     -a|--admin) ADMIN=1 ;;
+    --dev) DEV=1 ;;
     *) rest+=("$a") ;;
   esac
 done
@@ -62,6 +70,27 @@ if (-not (New-Object Security.Principal.WindowsPrincipal([Security.Principal.Win
 }
 EOF
   fi
+  if [ "$DEV" = 1 ]; then
+    cat <<'EOF'
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $vswhere)) {
+  [Console]::Error.WriteLine("win --dev: vswhere.exe not found. Install Visual Studio 2026 / Build Tools with the 'Desktop development with C++' workload.")
+  exit 4
+}
+$vsPath = (& $vswhere -all -latest -prerelease -products * -property installationPath | Select-Object -First 1)
+if (-not $vsPath) {
+  [Console]::Error.WriteLine("win --dev: no Visual Studio install found via vswhere. Install the 'Desktop development with C++' workload.")
+  exit 4
+}
+$devShell = Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+if (-not (Test-Path $devShell)) {
+  [Console]::Error.WriteLine("win --dev: DevShell module not found at $devShell. Repair/reinstall the VS C++ workload.")
+  exit 4
+}
+Import-Module $devShell
+Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=arm64 -host_arch=arm64' *> $null
+EOF
+  fi
 }
 
 encode() { printf '%s' "$1" | iconv -t UTF-16LE | base64 | tr -d '\n'; }
@@ -76,11 +105,21 @@ $1"
 
 case "${1:-}" in
   ""|-i)
-    if [ "$ADMIN" = 1 ]; then
-      # Verify elevation, set a clear title/banner, then stay interactive.
-      enc=$(encode "$(ps_prologue)
+    if [ "$ADMIN" = 1 ] || [ "$DEV" = 1 ]; then
+      # Run the prologue (elevation check and/or Enter-VsDevShell), set a clear
+      # title/banner, then stay interactive.
+      banner=""
+      if [ "$DEV" = 1 ]; then
+        banner="\$Host.UI.RawUI.WindowTitle = 'Developer PowerShell for VS 2026 (win-dock)'
+Write-Host 'Developer PowerShell for VS 2026 — win-dock' -ForegroundColor Cyan"
+      fi
+      if [ "$ADMIN" = 1 ]; then
+        banner="$banner
 \$Host.UI.RawUI.WindowTitle = 'win-dock (Administrator)'
-Write-Host 'Elevated PowerShell — win-dock' -ForegroundColor Green")
+Write-Host 'Elevated PowerShell — win-dock' -ForegroundColor Green"
+      fi
+      enc=$(encode "$(ps_prologue)
+$banner")
       exec "${SSH[@]}" -t "$TARGET" "powershell -NoProfile -NoExit -EncodedCommand $enc"
     fi
     exec "${SSH[@]}" -t "$TARGET"

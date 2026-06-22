@@ -14,9 +14,10 @@ Windows environment.
 
 ```
 win-dock/
-├── win-dock.conf          # VM name, host IP, user, key  ← edit after install
-├── win-dock_ed25519(.pub) # dedicated SSH keypair (Mac → VM)
+├── win-dock.conf          # [GENERATED] VM name, host IP, user, key  ← edit after install
+├── win-dock_ed25519(.pub) # [GENERATED] dedicated SSH keypair (Mac → VM)
 ├── scripts/
+│   ├── gen-keypair        # run this right away to generate a unique keypair to connect to the Win VM
 │   ├── win                # run PowerShell in the VM:  ./scripts/win 'Get-Date'
 │   ├── win-vm             # VM power control via utmctl: start/stop/status/ip
 │   └── setup-ssh.ps1      # run ONCE inside Windows to enable SSH + install key
@@ -25,10 +26,8 @@ win-dock/
 
 ## One-time setup
 
-### ✅ Done already (by Claude)
-- Installed **UTM** (`brew install --cask utm`) — includes the `utmctl` CLI.
-- Generated a dedicated SSH keypair (`win-dock_ed25519`).
-- Created the helper scripts and this config.
+- Install **UTM** (`brew install --cask utm`) — includes the `utmctl` CLI.
+- Generate a dedicated SSH keypair (`./scripts/gen-keypair`).
 
 ### 🙋 Your manual steps
 
@@ -98,6 +97,9 @@ cd ~/Projects/win-dock
 ./scripts/win -f ./scripts/setup-ssh.ps1   # run a local .ps1 file in the VM
 echo 'Get-ChildItem C:\' | ./scripts/win - # pipe PowerShell via stdin
 ./scripts/win -i                        # interactive PowerShell shell
+./scripts/win -i -a                     # interactive Administrator PowerShell shell
+./scripts/win -i --dev                  # interactive Developer Tools PowerShell shell
+./scripts/win -i --dev -a               # interactive Administrator Developer Tools PowerShell shell
 ./scripts/win-vm stop                   # shut it down
 ```
 
