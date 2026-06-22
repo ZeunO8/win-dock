@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# win-vm — control the Windows VM via UTM's CLI (utmctl).
+#
+# Usage:
+#   win-vm start      power on the VM (headless-friendly)
+#   win-vm stop       power off the VM
+#   win-vm status     show running state
+#   win-vm ip         print the guest IP address (paste into win-dock.conf)
+#   win-vm list       list all UTM VMs
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=/dev/null
+source "$DIR/win-dock.conf"
+
+command -v utmctl >/dev/null || { echo "utmctl not found (is UTM installed?)" >&2; exit 1; }
+
+case "${1:-}" in
+  start)  utmctl start "$VM_NAME" ;;
+  stop)   utmctl stop "$VM_NAME" ;;
+  status) utmctl status "$VM_NAME" ;;
+  ip)     utmctl ip-address "$VM_NAME" ;;
+  list)   utmctl list ;;
+  *) echo "usage: win-vm {start|stop|status|ip|list}" >&2; exit 2 ;;
+esac

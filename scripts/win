@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# win — run PowerShell in the Windows VM over SSH from the Mac.
+#
+# Usage:
+#   win 'Get-Process | Select -First 5'      run a PowerShell command
+#   win -f ./build.ps1                        run a local .ps1 file in the VM
+#   echo 'Get-Date' | win -                   run PowerShell read from stdin
+#   win -i                                    open an interactive PowerShell shell
+#   win                                       (no args) same as -i
+#
+#   Add -a / --admin (e.g. `win -i -a`, `win -a 'cmd'`) to require an ELEVATED
+#   (Administrator) session. This needs admin-over-SSH enabled once in the VM
+#   (run scripts/enable-admin-ssh.ps1 there — see README "Administrator
+#   sessions"). If the session isn't actually elevated, -a fails loudly with
+#   instructions instead of silently running unprivileged.
+#
+# Quoting is bulletproof: the command is sent via PowerShell -EncodedCommand
+# (base64 of UTF-16LE), so you don't have to escape quotes for Windows.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=/dev/null
+source "$DIR/win-dock.conf"
+
+SSH=(ssh -i "$DIR/$SSH_KEY" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
+TARGET="$WIN_USER@$WIN_HOST"
+
+# Pull the -a/--admin flag out of the args (it may appear before or after a
+# mode flag, e.g. `win -i -a`). Everything else is left in place.
+ADMIN=0
+rest=()
+for a in "$@"; do
+  case "$a" in
+    -a|--admin) ADMIN=1 ;;
+    *) rest+=("$a") ;;
+  esac
+done
+set -- ${rest[@]+"${rest[@]}"}
+
+# powershell.exe serializes its error stream to CLIXML when stderr is redirected
+# (over SSH). Decode it back to plain text — but only when the marker is present,
+# so ordinary stderr (e.g. ssh warnings) passes through untouched.
+clixml_decode() {
+  perl -0777 -pe '
+    next unless /^#< CLIXML/;
+    s/^#< CLIXML\r?\n?//;
+    $_ = join("", /<S S="Error">(.*?)<\/S>/gs);
+    s/_x000D_//g; s/_x000A_/\n/g;
+    s/&lt;/</g; s/&gt;/>/g; s/&quot;/"/g; s/&apos;/'\''/g; s/&amp;/&/g;
+  '
+}
+
+# PowerShell prologue prepended to every command: silence the progress stream
+# and, when -a is set, abort unless the session token is actually elevated.
+ps_prologue() {
+  printf '%s\n' "\$ProgressPreference='SilentlyContinue'"
+  if [ "$ADMIN" = 1 ]; then
+    cat <<'EOF'
+if (-not (New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  [Console]::Error.WriteLine("win -a: this SSH session is NOT elevated. Enable it once by running scripts/enable-admin-ssh.ps1 in the VM (elevated), then reconnect. See README.")
+  exit 3
+}
+EOF
+  fi
+}
+
+encode() { printf '%s' "$1" | iconv -t UTF-16LE | base64 | tr -d '\n'; }
+
+run_encoded() { # $1 = command text
+  local cmd enc
+  cmd="$(ps_prologue)
+$1"
+  enc=$(encode "$cmd")
+  "${SSH[@]}" "$TARGET" "powershell -NoProfile -EncodedCommand $enc" 2> >(clixml_decode >&2)
+}
+
+case "${1:-}" in
+  ""|-i)
+    if [ "$ADMIN" = 1 ]; then
+      # Verify elevation, set a clear title/banner, then stay interactive.
+      enc=$(encode "$(ps_prologue)
+\$Host.UI.RawUI.WindowTitle = 'win-dock (Administrator)'
+Write-Host 'Elevated PowerShell — win-dock' -ForegroundColor Green")
+      exec "${SSH[@]}" -t "$TARGET" "powershell -NoProfile -NoExit -EncodedCommand $enc"
+    fi
+    exec "${SSH[@]}" -t "$TARGET"
+    ;;
+  -f)
+    [ -n "${2:-}" ] || { echo "win -f: missing file" >&2; exit 2; }
+    run_encoded "$(cat "$2")"
+    ;;
+  -)
+    run_encoded "$(cat)"
+    ;;
+  *)
+    run_encoded "$*"
+    ;;
+esac
